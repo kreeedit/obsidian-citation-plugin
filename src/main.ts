@@ -1,20 +1,17 @@
 import {
+  Editor,
   FileSystemAdapter,
-  MarkdownSourceView,
-  MarkdownView,
   normalizePath,
   Plugin,
   TFile,
 } from 'obsidian';
+import * as fs from 'fs';
 import * as path from 'path';
-import * as chokidar from 'chokidar';
-import * as CodeMirror from 'codemirror';
 
 import {
   compile as compileTemplate,
   TemplateDelegate as Template,
 } from 'handlebars';
-
 
 import CitationEvents from './events';
 import {
@@ -23,7 +20,7 @@ import {
   InsertNoteContentModal,
   OpenNoteModal,
 } from './modals';
-import { VaultExt } from './obsidian-extensions.d';
+import type { VaultExt } from './obsidian-extensions.d';
 import { CitationSettingTab, CitationsPluginSettings } from './settings';
 import {
   Entry,
@@ -34,12 +31,13 @@ import {
   Library,
 } from './types';
 import {
+  createBlobWorker,
   DISALLOWED_FILENAME_CHARACTERS_RE,
   Notifier,
   WorkerManager,
   WorkerManagerBlocked,
 } from './util';
-import LoadWorker from 'web-worker:./worker';
+import workerSource from 'worker:citation-database';
 
 export default class CitationPlugin extends Plugin {
   settings: CitationsPluginSettings;
@@ -50,9 +48,10 @@ export default class CitationPlugin extends Plugin {
     noEscape: true,
   };
 
-  private loadWorker = new WorkerManager(new LoadWorker(), {
-    blockingChannel: true,
-  });
+  private loadWorker: WorkerManager;
+
+  private databaseWatcher: fs.FSWatcher = null;
+  private databaseReloadTimer: ReturnType<typeof setTimeout> = null;
 
   events = new CitationEvents();
 
@@ -63,12 +62,8 @@ export default class CitationPlugin extends Plugin {
     'Unable to access literature note. Please check that the literature note folder exists, or update the Citations plugin settings.',
   );
 
-  get editor(): CodeMirror.Editor {
-    const view = this.app.workspace.activeLeaf.view;
-    if (!(view instanceof MarkdownView)) return null;
-
-    const sourceView = view.sourceMode;
-    return (sourceView as MarkdownSourceView).cmEditor;
+  get editor(): Editor | null {
+    return this.app.workspace.activeEditor?.editor ?? null;
   }
 
   async loadSettings(): Promise<void> {
@@ -97,46 +92,16 @@ export default class CitationPlugin extends Plugin {
     await this.saveData(this.settings);
   }
 
-  onload(): void {
-    this.loadSettings().then(() => this.init());
-  }
+  async onload(): Promise<void> {
+    this.loadWorker = new WorkerManager(createBlobWorker(workerSource), {
+      blockingChannel: true,
+    });
 
-  async init(): Promise<void> {
-    if (this.settings.citationExportPath) {
-      // Load library for the first time
-      this.loadLibrary();
-
-      // Set up a watcher to refresh whenever the export is updated
-      try {
-        // Wait until files are finished being written before going ahead with
-        // the refresh -- here, we request that `change` events be accumulated
-        // until nothing shows up for 500 ms
-        // TODO magic number
-        const watchOptions = {
-          awaitWriteFinish: {
-            stabilityThreshold: 500,
-          },
-        };
-
-        chokidar
-          .watch(
-            this.resolveLibraryPath(this.settings.citationExportPath),
-            watchOptions,
-          )
-          .on('change', () => {
-            this.loadLibrary();
-          });
-      } catch {
-        this.loadErrorNotifier.show();
-      }
-    } else {
-      // TODO show warning?
-    }
+    await this.loadSettings();
 
     this.addCommand({
       id: 'open-literature-note',
       name: 'Open literature note',
-      hotkeys: [{ modifiers: ['Ctrl', 'Shift'], key: 'o' }],
       callback: () => {
         const modal = new OpenNoteModal(this.app, this);
         modal.open();
@@ -146,7 +111,6 @@ export default class CitationPlugin extends Plugin {
     this.addCommand({
       id: 'update-bib-data',
       name: 'Refresh citation database',
-      hotkeys: [{ modifiers: ['Ctrl', 'Shift'], key: 'r' }],
       callback: () => {
         this.loadLibrary();
       },
@@ -155,9 +119,8 @@ export default class CitationPlugin extends Plugin {
     this.addCommand({
       id: 'insert-citation',
       name: 'Insert literature note link',
-      hotkeys: [{ modifiers: ['Ctrl', 'Shift'], key: 'e' }],
-      callback: () => {
-        const modal = new InsertNoteLinkModal(this.app, this);
+      editorCallback: (editor) => {
+        const modal = new InsertNoteLinkModal(this.app, this, editor);
         modal.open();
       },
     });
@@ -165,8 +128,8 @@ export default class CitationPlugin extends Plugin {
     this.addCommand({
       id: 'insert-literature-note-content',
       name: 'Insert literature note content in the current pane',
-      callback: () => {
-        const modal = new InsertNoteContentModal(this.app, this);
+      editorCallback: (editor) => {
+        const modal = new InsertNoteContentModal(this.app, this, editor);
         modal.open();
       },
     });
@@ -174,13 +137,76 @@ export default class CitationPlugin extends Plugin {
     this.addCommand({
       id: 'insert-markdown-citation',
       name: 'Insert Markdown citation',
-      callback: () => {
-        const modal = new InsertCitationModal(this.app, this);
+      editorCallback: (editor) => {
+        const modal = new InsertCitationModal(this.app, this, editor);
         modal.open();
       },
     });
 
     this.addSettingTab(new CitationSettingTab(this.app, this));
+
+    // Defer the initial database load (and the file watcher setup) until the
+    // workspace is ready, so we don't slow down app startup.
+    this.app.workspace.onLayoutReady(() => {
+      if (this.settings.citationExportPath) {
+        this.loadLibrary();
+        this.watchDatabase();
+      } else {
+        console.warn(
+          'Citations plugin: citation export path is not set. Please update plugin settings.',
+        );
+      }
+    });
+  }
+
+  onunload(): void {
+    this.unwatchDatabase();
+    this.loadWorker?.terminate();
+    this.loadErrorNotifier.unload();
+    this.literatureNoteErrorNotifier.unload();
+  }
+
+  /**
+   * Watch the citation database file for changes, debouncing rapid change
+   * events (e.g. while Zotero / Better BibTeX is still writing the export).
+   */
+  watchDatabase(): void {
+    this.unwatchDatabase();
+
+    try {
+      const filePath = this.resolveLibraryPath(
+        this.settings.citationExportPath,
+      );
+      const dirPath = path.dirname(filePath);
+      const fileName = path.basename(filePath);
+
+      // Watch the parent directory rather than the file itself: this keeps
+      // working when the exporter replaces the file via rename, which breaks
+      // direct file watches on some platforms.
+      this.databaseWatcher = fs.watch(dirPath, (_eventType, changedFile) => {
+        if (changedFile && changedFile !== fileName) return;
+
+        // Debounce: wait until no further events arrive for 500 ms before
+        // reloading, so we don't read a half-written export.
+        if (this.databaseReloadTimer) clearTimeout(this.databaseReloadTimer);
+        this.databaseReloadTimer = setTimeout(() => {
+          this.databaseReloadTimer = null;
+          this.loadLibrary();
+        }, 500);
+      });
+    } catch (e) {
+      console.error('Citations plugin: could not watch citation database:', e);
+      this.loadErrorNotifier.show();
+    }
+  }
+
+  unwatchDatabase(): void {
+    if (this.databaseReloadTimer) {
+      clearTimeout(this.databaseReloadTimer);
+      this.databaseReloadTimer = null;
+    }
+    this.databaseWatcher?.close();
+    this.databaseWatcher = null;
   }
 
   /**
@@ -249,11 +275,11 @@ export default class CitationPlugin extends Plugin {
 
           return this.library;
         })
-        .catch((e) => {
+        .catch((e): Library => {
           if (e instanceof WorkerManagerBlocked) {
             // Silently catch WorkerManager error, which will be thrown if the
             // library is already being loaded
-            return;
+            return null;
           }
 
           console.error(e);
@@ -374,10 +400,13 @@ export default class CitationPlugin extends Plugin {
       .catch(console.error);
   }
 
-  async insertLiteratureNoteLink(citekey: string): Promise<void> {
+  async insertLiteratureNoteLink(
+    citekey: string,
+    editor: Editor,
+  ): Promise<void> {
     this.getOrCreateLiteratureNoteFile(citekey)
       .then((file: TFile) => {
-        const useMarkdown: boolean = (<VaultExt>this.app.vault).getConfig(
+        const useMarkdown: boolean = (this.app.vault as VaultExt).getConfig(
           'useMarkdownLinks',
         );
         const title = this.getTitleForCitekey(citekey);
@@ -392,7 +421,7 @@ export default class CitationPlugin extends Plugin {
           linkText = `[[${title}]]`;
         }
 
-        this.editor.replaceSelection(linkText);
+        editor.replaceSelection(linkText);
       })
       .catch(console.error);
   }
@@ -401,13 +430,17 @@ export default class CitationPlugin extends Plugin {
    * Format literature note content for a given reference and insert in the
    * currently active pane.
    */
-  async insertLiteratureNoteContent(citekey: string): Promise<void> {
+  async insertLiteratureNoteContent(
+    citekey: string,
+    editor: Editor,
+  ): Promise<void> {
     const content = this.getInitialContentForCitekey(citekey);
-    this.editor.replaceRange(content, this.editor.getCursor());
+    editor.replaceRange(content, editor.getCursor());
   }
 
   async insertMarkdownCitation(
     citekey: string,
+    editor: Editor,
     alternative = false,
   ): Promise<void> {
     const func = alternative
@@ -415,6 +448,6 @@ export default class CitationPlugin extends Plugin {
       : this.getMarkdownCitationForCitekey;
     const citation = func.bind(this)(citekey);
 
-    this.editor.replaceRange(citation, this.editor.getCursor());
+    editor.replaceRange(citation, editor.getCursor());
   }
 }

@@ -1,8 +1,22 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { fileURLToPath } from 'url';
+import { createRequire } from 'module';
 
-import * as _ from 'lodash';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { compile as compileTemplate } from 'handlebars';
+import { initSync } from '@retorquere/bibtex-parser';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
+
+// Initialize the WASM BibTeX parser from the package's binary. (In the plugin
+// itself this happens inside the web worker with embedded bytes.)
+initSync({
+  module: fs.readFileSync(
+    require.resolve('@retorquere/bibtex-parser/bibtex_parser_bg.wasm'),
+  ),
+});
 
 import {
   Library,
@@ -114,12 +128,15 @@ function matchLibraryRender(
       dropFields.forEach((f) => delete dict[f]);
     }
 
-    return _.mapValues(dict, (val: unknown) =>
-      val
-        ?.toString()
-        .toLowerCase()
-        .replace(/[\u2012-\u2014]/g, '-'),
-    );
+    return Object.fromEntries(
+      Object.entries(dict).map(([key, val]: [string, unknown]) => [
+        key,
+        val
+          ?.toString()
+          .toLowerCase()
+          .replace(/[\u2012-\u2014]/g, '-'),
+      ]),
+    ) as Record<string, string>;
   };
 
   actual = actual.map(transform);
@@ -190,34 +207,38 @@ describe('biblatex library', () => {
 });
 
 describe('biblatex regression tests', () => {
-  test('regression 7f9aefe (non-fatal parser error handling)', () => {
+  test('regression 7f9aefe (TeX command in title: \\dag)', () => {
+    // The old parser choked on \dag; make sure loading neither throws nor
+    // drops the entry.
+    let library: Library;
     const load = () => {
-      const library = loadBibLaTeXLibrary(
+      library = loadBibLaTeXLibrary(
         loadBibLaTeXEntries('regression_7f9aefe.bib'),
       );
     };
 
-    // Make sure we log warning
-    const warnCallback = jest.fn();
-    jest.spyOn(global.console, 'warn').mockImplementation(warnCallback);
-
     expect(load).not.toThrowError();
-    expect(warnCallback.mock.calls.length).toBe(1);
+    expect(library.size).toBe(1);
+    const entry = library.entries['Robert2016-ROBJOJ'];
+    expect(entry.title).toContain('John of Jandun');
   });
 
-  test('regression fe15ef6 (fatal parser error handling)', () => {
+  test('regression fe15ef6 (escaped characters in keywords)', () => {
+    // The old parser raised a fatal error on this entry; the modern parser
+    // should load it cleanly.
+    const errorCallback = vi.fn();
+    vi.spyOn(global.console, 'error').mockImplementation(errorCallback);
+
+    let library: Library;
     const load = () => {
-      const library = loadBibLaTeXLibrary(
+      library = loadBibLaTeXLibrary(
         loadBibLaTeXEntries('regression_fe15ef6.bib'),
       );
     };
 
-    // Make sure we log warning
-    const warnCallback = jest.fn();
-    jest.spyOn(global.console, 'error').mockImplementation(warnCallback);
-
     expect(load).not.toThrowError();
-    expect(warnCallback.mock.calls.length).toBe(1);
+    expect(library.size).toBe(1);
+    expect(errorCallback.mock.calls.length).toBe(0);
   });
 });
 

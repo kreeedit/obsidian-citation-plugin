@@ -44,13 +44,6 @@ export class CitationSettingTab extends PluginSettingTab {
     this.plugin = plugin;
   }
 
-  open(): void {
-    super.open();
-    this.checkCitationExportPath(
-      this.plugin.settings.citationExportPath,
-    ).then(() => this.showCitationExportPathSuccess());
-  }
-
   addValueChangeCallback<T extends HTMLTextAreaElement | HTMLInputElement>(
     component: AbstractTextComponent<T> | DropdownComponent,
     settingsKey: string,
@@ -80,8 +73,6 @@ export class CitationSettingTab extends PluginSettingTab {
 
     containerEl.empty();
     containerEl.setAttr('id', 'zoteroSettingTab');
-
-    containerEl.createEl('h2', { text: 'Citation plugin settings' });
 
     new Setting(containerEl)
       .setName('Citation database format')
@@ -120,13 +111,14 @@ export class CitationSettingTab extends PluginSettingTab {
           input.setPlaceholder('/path/to/export.json'),
           'citationExportPath',
           (value) => {
-            this.checkCitationExportPath(value).then(
-              (success) =>
-                success &&
-                this.plugin
-                  .loadLibrary()
-                  .then(() => this.showCitationExportPathSuccess()),
-            );
+            this.checkCitationExportPath(value).then((success) => {
+              if (!success) return;
+              // Watch the new path for changes from now on.
+              this.plugin.watchDatabase();
+              this.plugin
+                .loadLibrary()
+                .then(() => this.showCitationExportPathSuccess());
+            });
           },
         ),
       );
@@ -152,7 +144,7 @@ export class CitationSettingTab extends PluginSettingTab {
         'Save literature note files in this folder within your vault. If empty, notes will be stored in the root directory of the vault.',
       );
 
-    containerEl.createEl('h3', { text: 'Template settings' });
+    new Setting(containerEl).setName('Templates').setHeading();
     const templateInstructionsEl = containerEl.createEl('p');
     templateInstructionsEl.append(
       createSpan({
@@ -202,12 +194,13 @@ export class CitationSettingTab extends PluginSettingTab {
       }),
       createEl('a', {
         text: 'plugin documentation',
-        href: 'http://www.foldl.me/obsidian-citation-plugin/classes/entry.html',
+        href:
+          'https://github.com/kreeedit/obsidian-citation-plugin#template-variables',
       }),
       createSpan({ text: " for information on this object's structure." }),
     );
 
-    containerEl.createEl('h3', { text: 'Literature note templates' });
+    new Setting(containerEl).setName('Literature note templates').setHeading();
 
     new Setting(containerEl)
       .setName('Literature note title template')
@@ -221,7 +214,9 @@ export class CitationSettingTab extends PluginSettingTab {
         this.buildValueInput(input, 'literatureNoteContentTemplate'),
       );
 
-    containerEl.createEl('h3', { text: 'Markdown citation templates' });
+    new Setting(containerEl)
+      .setName('Markdown citation templates')
+      .setHeading();
     containerEl.createEl('p', {
       text:
         'You can insert Pandoc-style Markdown citations rather than literature notes by using the "Insert Markdown citation" command. The below options allow customization of the Markdown citation format.',
@@ -238,6 +233,16 @@ export class CitationSettingTab extends PluginSettingTab {
       .addText((input) =>
         this.buildValueInput(input, 'alternativeMarkdownCitationTemplate'),
       );
+
+    // Validate the current database path once the elements above exist, and
+    // show the loaded-library status.
+    if (this.plugin.settings.citationExportPath) {
+      this.checkCitationExportPath(
+        this.plugin.settings.citationExportPath,
+      ).then((success) => {
+        if (success) this.showCitationExportPathSuccess();
+      });
+    }
   }
 
   /**

@@ -1,5 +1,6 @@
 import {
   App,
+  Editor,
   EventRef,
   FuzzyMatch,
   FuzzySuggestModal,
@@ -44,7 +45,7 @@ class SearchModal extends FuzzySuggestModal<Entry> {
     });
   }
 
-  onOpen() {
+  onOpen(): void {
     super.onOpen();
 
     this.eventRefs = [
@@ -68,12 +69,12 @@ class SearchModal extends FuzzySuggestModal<Entry> {
     }, 200);
   }
 
-  onClose() {
+  onClose(): void {
     this.eventRefs?.forEach((e) => this.plugin.events.offref(e));
   }
 
   getItems(): Entry[] {
-    if (this.plugin.isLibraryLoading) {
+    if (this.plugin.isLibraryLoading || !this.plugin.library) {
       return [];
     }
 
@@ -145,7 +146,7 @@ class SearchModal extends FuzzySuggestModal<Entry> {
           ] as SearchMatchPart;
         })
         .filter((match: SearchMatchPart) => {
-          const [matchStart, matchEnd] = match;
+          const [matchStart] = match;
           return matchStart >= 0;
         });
     };
@@ -169,13 +170,13 @@ class SearchModal extends FuzzySuggestModal<Entry> {
     }
   }
 
-  onInputKeydown(ev: KeyboardEvent) {
+  onInputKeydown(ev: KeyboardEvent): void {
     if (ev.key == 'Tab') {
       ev.preventDefault();
     }
   }
 
-  onInputKeyup(ev: KeyboardEvent) {
+  onInputKeyup(ev: KeyboardEvent): void {
     if (ev.key == 'Enter' || ev.key == 'Tab') {
       ((this as unknown) as FuzzySuggestModalExt<Entry>).chooser.useSelectedItem(
         ev,
@@ -212,18 +213,21 @@ export class OpenNoteModal extends SearchModal {
         if (pdfPaths.length == 0) {
           new Notice('This reference has no associated PDF files.');
         } else {
-          open(`file://${pdfPaths[0]}`);
+          window.open(`file://${pdfPaths[0]}`);
         }
       } else {
-        open(item.zoteroSelectURI);
+        window.open(item.zoteroSelectURI);
       }
     }
   }
 }
 
 export class InsertNoteLinkModal extends SearchModal {
-  constructor(app: App, plugin: CitationPlugin) {
+  editor: Editor;
+
+  constructor(app: App, plugin: CitationPlugin, editor: Editor) {
     super(app, plugin);
+    this.editor = editor;
 
     this.setInstructions([
       { command: '↑↓', purpose: 'to navigate' },
@@ -234,13 +238,18 @@ export class InsertNoteLinkModal extends SearchModal {
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   onChooseItem(item: Entry, evt: unknown): void {
-    this.plugin.insertLiteratureNoteLink(item.id).catch(console.error);
+    this.plugin
+      .insertLiteratureNoteLink(item.id, this.editor)
+      .catch(console.error);
   }
 }
 
 export class InsertNoteContentModal extends SearchModal {
-  constructor(app: App, plugin: CitationPlugin) {
+  editor: Editor;
+
+  constructor(app: App, plugin: CitationPlugin, editor: Editor) {
     super(app, plugin);
+    this.editor = editor;
 
     this.setInstructions([
       { command: '↑↓', purpose: 'to navigate' },
@@ -254,13 +263,18 @@ export class InsertNoteContentModal extends SearchModal {
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   onChooseItem(item: Entry, evt: unknown): void {
-    this.plugin.insertLiteratureNoteContent(item.id).catch(console.error);
+    this.plugin
+      .insertLiteratureNoteContent(item.id, this.editor)
+      .catch(console.error);
   }
 }
 
 export class InsertCitationModal extends SearchModal {
-  constructor(app: App, plugin: CitationPlugin) {
+  editor: Editor;
+
+  constructor(app: App, plugin: CitationPlugin, editor: Editor) {
     super(app, plugin);
+    this.editor = editor;
 
     this.setInstructions([
       { command: '↑↓', purpose: 'to navigate' },
@@ -274,7 +288,7 @@ export class InsertCitationModal extends SearchModal {
   onChooseItem(item: Entry, evt: MouseEvent | KeyboardEvent): void {
     const isAlternative = evt instanceof KeyboardEvent && evt.shiftKey;
     this.plugin
-      .insertMarkdownCitation(item.id, isAlternative)
+      .insertMarkdownCitation(item.id, this.editor, isAlternative)
       .catch(console.error);
   }
 }

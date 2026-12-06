@@ -1,10 +1,10 @@
 /**
  * Hackily exposes undocumented parts of the Obsidian implementation for our use.
- * Also extends some types to make our lives easier.
  */
 
-import { EventRef, Vault, Workspace } from 'obsidian';
+import { Vault } from 'obsidian';
 
-export class VaultExt extends Vault {
+export interface VaultExt extends Vault {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getConfig(key: string): any;
 }

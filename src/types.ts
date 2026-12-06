@@ -1,7 +1,10 @@
-import * as BibTeXParser from '@retorquere/bibtex-parser';
-import { Entry as EntryDataBibLaTeX } from '@retorquere/bibtex-parser';
+import {
+  parse as parseBibTeX,
+  Entry as EntryDataBibLaTeX,
+  Name,
+} from '@retorquere/bibtex-parser';
 // Also make EntryDataBibLaTeX available to other modules
-export { Entry as EntryDataBibLaTeX } from '@retorquere/bibtex-parser';
+export type { Entry as EntryDataBibLaTeX } from '@retorquere/bibtex-parser';
 
 // Trick: allow string indexing onto object properties
 export interface IIndexable {
@@ -44,6 +47,7 @@ export class Library {
    * For the given citekey, find the corresponding `Entry` and return a
    * collection of template variable assignments.
    */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getTemplateVariablesForCitekey(citekey: string): Record<string, any> {
     const entry: Entry = this.entries[citekey];
     const shortcuts = {
@@ -76,35 +80,28 @@ export class Library {
  *
  * Returns a list of `EntryData`, which should be wrapped with the relevant
  * adapter and used to instantiate a `Library`.
+ *
+ * NB: for the `biblatex` type, the WASM parser must already be initialized
+ * (see `worker.ts`) before this function is called.
  */
 export function loadEntries(
   databaseRaw: string,
   databaseType: DatabaseType,
 ): EntryData[] {
-  let libraryArray: EntryData[];
+  let libraryArray: EntryData[] = [];
 
   if (databaseType == 'csl-json') {
     libraryArray = JSON.parse(databaseRaw);
   } else if (databaseType == 'biblatex') {
-    const options: BibTeXParser.ParserOptions = {
-      errorHandler: (err) => {
-        console.warn(
-          'Citation plugin: non-fatal error loading BibLaTeX entry:',
-          err,
-        );
-      },
-    };
-
-    const parsed = BibTeXParser.parse(
-      databaseRaw,
-      options,
-    ) as BibTeXParser.Bibliography;
+    // `english: []` disables the parser's sentence-casing of titles, so
+    // titles keep the capitalization they have in the BibLaTeX source.
+    const parsed = parseBibTeX(databaseRaw, { english: [] });
 
     parsed.errors.forEach((error) => {
-      console.error(
-        `Citation plugin: fatal error loading BibLaTeX entry` +
-          ` (line ${error.line}, column ${error.column}):`,
-        error.message,
+      console.warn(
+        'Citation plugin: non-fatal error loading BibLaTeX entry:',
+        error.error,
+        error.input ?? '',
       );
     });
 
@@ -184,12 +181,10 @@ export abstract class Entry {
       : this.issuedDate?.getUTCFullYear();
   }
 
-  protected _note?: string[];
+  protected _note?: string;
 
   public get note(): string {
-    return this._note
-      ?.map((el) => el.replace(/(zotero:\/\/.+)/g, '[Link]($1)'))
-      .join('\n\n');
+    return this._note?.replace(/(zotero:\/\/.+)/g, '[Link]($1)');
   }
 
   /**
@@ -200,7 +195,7 @@ export abstract class Entry {
   }
 
   toJSON(): Record<string, unknown> {
-    const jsonObj: Record<string, unknown> = Object.assign({}, this);
+    const jsonObj = Object.assign({}, this) as Record<string, unknown>;
 
     // add getter values
     const proto = Object.getPrototypeOf(this);
@@ -322,6 +317,11 @@ export class EntryCSLAdapter extends Entry {
   }
 }
 
+/**
+ * Mapping of BibLaTeX fields to `Entry` properties. Since bibtex-parser v14,
+ * most field values are plain strings; a few (e.g. `publisher`, `location`)
+ * are string arrays, which we join with a comma.
+ */
 const BIBLATEX_PROPERTY_MAPPING: Record<string, string> = {
   abstract: 'abstract',
   booktitle: '_containerTitle',
@@ -344,29 +344,6 @@ const BIBLATEX_PROPERTY_MAPPING: Record<string, string> = {
   note: '_note',
 };
 
-// BibLaTeX parser returns arrays of property values (allowing for repeated
-// property entries). For the following fields, just blindly take the first.
-const BIBLATEX_PROPERTY_TAKE_FIRST: string[] = [
-  'abstract',
-  'booktitle',
-  '_containerTitle',
-  'date',
-  'doi',
-  'eprint',
-  'eprinttype',
-  'eventtitle',
-  'journaltitle',
-  'location',
-  'pages',
-  'shortjournal',
-  'title',
-  'shorttitle',
-  'url',
-  'venue',
-  '_year',
-  'publisher',
-];
-
 export class EntryBibLaTeXAdapter extends Entry {
   abstract?: string;
   _containerTitle?: string;
@@ -384,7 +361,7 @@ export class EntryBibLaTeXAdapter extends Entry {
   titleShort?: string;
   URL?: string;
   _year?: string;
-  _note?: string[];
+  _note?: string;
 
   constructor(private data: EntryDataBibLaTeX) {
     super();
@@ -393,9 +370,9 @@ export class EntryBibLaTeXAdapter extends Entry {
       (map: [string, string]) => {
         const [src, tgt] = map;
         if (src in this.data.fields) {
-          let val = this.data.fields[src];
-          if (BIBLATEX_PROPERTY_TAKE_FIRST.includes(src)) {
-            val = (val as any[])[0];
+          let val = (this.data.fields as IIndexable)[src];
+          if (Array.isArray(val)) {
+            val = val.join(', ');
           }
 
           (this as IIndexable)[tgt] = val;
@@ -412,31 +389,33 @@ export class EntryBibLaTeXAdapter extends Entry {
   }
 
   get files(): string[] {
-    // For some reason the bibtex parser doesn't reliably parse file list to
-    // array ; so we'll do it manually / redundantly
+    const fields = this.data.fields as IIndexable;
     let ret: string[] = [];
-    if (this.data.fields.file) {
-      ret = ret.concat(this.data.fields.file.flatMap((x) => x.split(';')));
-    }
-    if (this.data.fields.files) {
-      ret = ret.concat(this.data.fields.files.flatMap((x) => x.split(';')));
-    }
 
-    return ret;
+    [fields.file, fields.files].forEach((field) => {
+      if (!field) return;
+      if (Array.isArray(field)) {
+        ret = ret.concat(field.flatMap((x: string) => x.split(';')));
+      } else {
+        ret = ret.concat(field.split(';'));
+      }
+    });
+
+    return ret.filter((x) => x);
   }
 
-  get authorString() {
-    if (this.data.creators.author) {
-      const names = this.data.creators.author.map((name) => {
-        if (name.literal) return name.literal;
-        const parts = [name.firstName, name.prefix, name.lastName, name.suffix];
-        // Drop any null parts and join
-        return parts.filter((x) => x).join(' ');
-      });
-      return names.join(', ');
-    } else {
-      return this.data.fields.author?.join(', ');
-    }
+  private formatName(name: Name): string {
+    if (name.name) return name.name;
+    const parts = [name.firstName, name.prefix, name.lastName, name.suffix];
+    // Drop any null parts and join
+    return parts.filter((x) => x).join(' ');
+  }
+
+  get authorString(): string | undefined {
+    if (!this.data.fields.author) return undefined;
+    return this.data.fields.author
+      .map((name) => this.formatName(name))
+      .join(', ');
   }
 
   get containerTitle() {
@@ -458,7 +437,7 @@ export class EntryBibLaTeXAdapter extends Entry {
   }
 
   get author(): Author[] {
-    return this.data.creators.author?.map((a) => ({
+    return this.data.fields.author?.map((a) => ({
       given: a.firstName,
       family: a.lastName,
     }));

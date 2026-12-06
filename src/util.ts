@@ -2,9 +2,21 @@ import { Notice } from 'obsidian';
 
 import PromiseWorker from 'promise-worker';
 
-import { NoticeExt } from './obsidian-extensions';
-
 export const DISALLOWED_FILENAME_CHARACTERS_RE = /[*"\\/<>:|?]/g;
+
+/**
+ * Spawn a Web Worker from a bundled source string. This avoids having to ship
+ * a separate worker file with the plugin: the worker code is embedded in
+ * `main.js` at build time.
+ */
+export function createBlobWorker(workerSource: string): Worker {
+  const blob = new Blob([workerSource], { type: 'text/javascript' });
+  const url = URL.createObjectURL(blob);
+  const worker = new Worker(url);
+  // The worker holds its own reference to the script; the URL can be revoked.
+  URL.revokeObjectURL(url);
+  return worker;
+}
 
 /**
  * Manages a category of notices to be displayed in the UI. Prevents multiple
@@ -12,7 +24,7 @@ export const DISALLOWED_FILENAME_CHARACTERS_RE = /[*"\\/<>:|?]/g;
  */
 export class Notifier {
   static DISAPPEARING_CLASS = 'mod-disappearing';
-  currentNotice?: NoticeExt;
+  currentNotice?: Notice;
   mutationObserver?: MutationObserver;
 
   constructor(public defaultMessage: string) {}
@@ -28,7 +40,7 @@ export class Notifier {
     message = message || this.defaultMessage;
     if (this.currentNotice) return false;
 
-    this.currentNotice = new Notice(message) as NoticeExt;
+    this.currentNotice = new Notice(message);
 
     // Set up mutation observer to watch for when the notice disappears.
     this.mutationObserver?.disconnect();
@@ -37,7 +49,7 @@ export class Notifier {
         const el = change.target as HTMLElement;
         return (
           change.type == 'attributes' &&
-          el.hasClass(NoticeExt.DISAPPEARING_CLASS)
+          el.hasClass(Notifier.DISAPPEARING_CLASS)
         );
       });
       if (isDisappearing) {
@@ -49,6 +61,7 @@ export class Notifier {
     this.mutationObserver.observe(this.currentNotice.noticeEl, {
       attributeFilter: ['class'],
     });
+    return true;
   }
 
   hide(): void {
@@ -65,7 +78,7 @@ export class Notifier {
  * message postings before responses to prior messages have been received.
  */
 export class WorkerManager {
-  private worker = new PromiseWorker(this._worker);
+  private worker: PromiseWorker;
   options: WorkerManagerOptions;
 
   /**
@@ -76,6 +89,7 @@ export class WorkerManager {
   blocked = false;
 
   constructor(private _worker: Worker, options: WorkerManagerOptions) {
+    this.worker = new PromiseWorker(_worker);
     this.options = { ...workerManagerDefaultOptions, ...options };
   }
 
@@ -85,6 +99,7 @@ export class WorkerManager {
    * If `blockingChannel` option is true and the channel is currently blocked,
    * the message will be discarded and an error will be thrown.
    */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async post<TResult = any, TInput = any>(msg: TInput): Promise<TResult> {
     if (this.options.blockingChannel && this.blocked) {
       throw new WorkerManagerBlocked();
@@ -92,15 +107,22 @@ export class WorkerManager {
 
     this.blocked = true;
     return this.worker.postMessage(msg).then(
-      (result) => {
+      (result: TResult) => {
         this.blocked = false;
         return result;
       },
-      (error) => {
+      (error: Error) => {
         this.blocked = false;
         throw error;
       },
     );
+  }
+
+  /**
+   * Terminate the underlying worker thread.
+   */
+  terminate(): void {
+    this._worker.terminate();
   }
 }
 
