@@ -49,13 +49,16 @@ export class CitationSettingTab extends PluginSettingTab {
     settingsKey: string,
     cb?: (value: string) => void,
   ): void {
-    component.onChange(async (value) => {
-      (this.plugin.settings as IIndexable)[settingsKey] = value;
-      this.plugin.saveSettings().then(() => {
-        if (cb) {
-          cb(value);
-        }
-      });
+    component.onChange((value) => {
+      (this.plugin.settings as unknown as IIndexable)[settingsKey] = value;
+      this.plugin
+        .saveSettings()
+        .then(() => {
+          if (cb) {
+            cb(value);
+          }
+        })
+        .catch(console.error);
     });
   }
 
@@ -64,7 +67,10 @@ export class CitationSettingTab extends PluginSettingTab {
     settingsKey: string,
     cb?: (value: string) => void,
   ): void {
-    component.setValue((this.plugin.settings as IIndexable)[settingsKey]);
+    const value = (this.plugin.settings as unknown as IIndexable)[
+      settingsKey
+    ];
+    component.setValue(typeof value === 'string' ? value : '');
     this.addValueChangeCallback(component, settingsKey, cb);
   }
 
@@ -80,20 +86,21 @@ export class CitationSettingTab extends PluginSettingTab {
         this.buildValueInput(
           component.addOptions(CITATION_DATABASE_FORMAT_LABELS),
           'citationExportFormat',
-          (value) => {
+          () => {
             this.checkCitationExportPath(
               this.plugin.settings.citationExportPath,
-            ).then((success) => {
-              if (success) {
-                this.citationPathSuccessEl.addClass('d-none');
-                this.citationPathLoadingEl.removeClass('d-none');
+            )
+              .then(async (success) => {
+                if (success) {
+                  this.citationPathSuccessEl.addClass('d-none');
+                  this.citationPathLoadingEl.removeClass('d-none');
 
-                this.plugin.loadLibrary().then(() => {
+                  await this.plugin.loadLibrary();
                   this.citationPathLoadingEl.addClass('d-none');
                   this.showCitationExportPathSuccess();
-                });
-              }
-            });
+                }
+              })
+              .catch(console.error);
           },
         ),
       );
@@ -111,14 +118,15 @@ export class CitationSettingTab extends PluginSettingTab {
           input.setPlaceholder('/path/to/export.json'),
           'citationExportPath',
           (value) => {
-            this.checkCitationExportPath(value).then((success) => {
-              if (!success) return;
-              // Watch the new path for changes from now on.
-              this.plugin.watchDatabase();
-              this.plugin
-                .loadLibrary()
-                .then(() => this.showCitationExportPathSuccess());
-            });
+            this.checkCitationExportPath(value)
+              .then(async (success) => {
+                if (!success) return;
+                // Watch the new path for changes from now on.
+                this.plugin.watchDatabase();
+                await this.plugin.loadLibrary();
+                this.showCitationExportPathSuccess();
+              })
+              .catch(console.error);
           },
         ),
       );
@@ -146,25 +154,19 @@ export class CitationSettingTab extends PluginSettingTab {
 
     new Setting(containerEl).setName('Templates').setHeading();
     const templateInstructionsEl = containerEl.createEl('p');
-    templateInstructionsEl.append(
-      createSpan({
-        text:
-          'The following settings determine how the notes and links created by ' +
-          'the plugin will be rendered. You may specify a custom template for ' +
-          'each type of content. Templates are interpreted using ',
-      }),
-    );
-    templateInstructionsEl.append(
-      createEl('a', {
-        text: 'Handlebars',
-        href: 'https://handlebarsjs.com/guide/expressions.html',
-      }),
-    );
-    templateInstructionsEl.append(
-      createSpan({
-        text: ' syntax. You can make reference to the following variables:',
-      }),
-    );
+    templateInstructionsEl.createSpan({
+      text:
+        'The following settings determine how the notes and links created by ' +
+        'the plugin will be rendered. You may specify a custom template for ' +
+        'each type of content. Templates are interpreted using ',
+    });
+    templateInstructionsEl.createEl('a', {
+      text: 'Handlebars',
+      href: 'https://handlebarsjs.com/guide/expressions.html',
+    });
+    templateInstructionsEl.createSpan({
+      text: ' syntax. You can make reference to the following variables:',
+    });
 
     const templateVariableUl = containerEl.createEl('ul', {
       attr: { id: 'citationTemplateVariables' },
@@ -173,32 +175,37 @@ export class CitationSettingTab extends PluginSettingTab {
       const [key, description] = variableData,
         templateVariableItem = templateVariableUl.createEl('li');
 
-      templateVariableItem.createEl('span', {
+      templateVariableItem.createSpan({
         cls: 'text-monospace',
         text: '{{' + key + '}}',
       });
 
-      templateVariableItem.createEl('span', {
+      templateVariableItem.createSpan({
         text: description ? ` — ${description}` : '',
       });
     });
 
     const templateEntryInstructionsEl = containerEl.createEl('p');
-    templateEntryInstructionsEl.append(
-      createSpan({ text: 'Advanced users may also refer to the ' }),
-      createSpan({ text: '{{entry}}', cls: 'text-monospace' }),
-      createSpan({
-        text:
-          ' variable, which contains the full object representation of the ' +
-          'reference as used internally by the plugin. See the ',
-      }),
-      createEl('a', {
-        text: 'plugin documentation',
-        href:
-          'https://github.com/kreeedit/obsidian-citation-plugin#template-variables',
-      }),
-      createSpan({ text: " for information on this object's structure." }),
-    );
+    templateEntryInstructionsEl.createSpan({
+      text: 'Advanced users may also refer to the ',
+    });
+    templateEntryInstructionsEl.createSpan({
+      text: '{{entry}}',
+      cls: 'text-monospace',
+    });
+    templateEntryInstructionsEl.createSpan({
+      text:
+        ' variable, which contains the full object representation of the ' +
+        'reference as used internally by the plugin. See the ',
+    });
+    templateEntryInstructionsEl.createEl('a', {
+      text: 'plugin documentation',
+      href:
+        'https://github.com/kreeedit/obsidian-citation-plugin#template-variables',
+    });
+    templateEntryInstructionsEl.createSpan({
+      text: " for information on this object's structure.",
+    });
 
     new Setting(containerEl).setName('Literature note templates').setHeading();
 
@@ -237,11 +244,11 @@ export class CitationSettingTab extends PluginSettingTab {
     // Validate the current database path once the elements above exist, and
     // show the loaded-library status.
     if (this.plugin.settings.citationExportPath) {
-      this.checkCitationExportPath(
-        this.plugin.settings.citationExportPath,
-      ).then((success) => {
-        if (success) this.showCitationExportPathSuccess();
-      });
+      this.checkCitationExportPath(this.plugin.settings.citationExportPath)
+        .then((success) => {
+          if (success) this.showCitationExportPathSuccess();
+        })
+        .catch(console.error);
     }
   }
 
@@ -256,7 +263,7 @@ export class CitationSettingTab extends PluginSettingTab {
         this.plugin.resolveLibraryPath(filePath),
       );
       this.citationPathErrorEl.addClass('d-none');
-    } catch (e) {
+    } catch {
       this.citationPathSuccessEl.addClass('d-none');
       this.citationPathErrorEl.removeClass('d-none');
       return false;

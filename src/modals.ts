@@ -15,6 +15,8 @@ import { Entry } from './types';
 // Stub some methods we know are there..
 interface FuzzySuggestModalExt<T> extends FuzzySuggestModal<T> {
   chooser: ChooserExt;
+  // Private API: re-render the suggestion list from current input.
+  updateSuggestions(): void;
 }
 interface ChooserExt {
   useSelectedItem(evt: MouseEvent | KeyboardEvent): void;
@@ -36,17 +38,17 @@ class SearchModal extends FuzzySuggestModal<Entry> {
 
     this.inputEl.setAttribute('spellcheck', 'false');
 
-    this.loadingEl = this.resultContainerEl.parentElement.createEl('div', {
+    this.loadingEl = this.resultContainerEl.parentElement.createDiv({
       cls: 'zoteroModalLoading',
     });
-    this.loadingEl.createEl('div', { cls: 'zoteroModalLoadingAnimation' });
+    this.loadingEl.createDiv({ cls: 'zoteroModalLoadingAnimation' });
     this.loadingEl.createEl('p', {
       text: 'Loading citation database. Please wait...',
     });
   }
 
   onOpen(): void {
-    super.onOpen();
+    void super.onOpen();
 
     this.eventRefs = [
       this.plugin.events.on('library-load-start', () => {
@@ -63,7 +65,7 @@ class SearchModal extends FuzzySuggestModal<Entry> {
     // Don't immediately register keyevent listeners. If the modal was triggered
     // by an "Enter" keystroke (e.g. via the Obsidian command dialog), this event
     // will be received here erroneously.
-    setTimeout(() => {
+    window.setTimeout(() => {
       this.inputEl.addEventListener('keydown', (ev) => this.onInputKeydown(ev));
       this.inputEl.addEventListener('keyup', (ev) => this.onInputKeyup(ev));
     }, 200);
@@ -95,13 +97,11 @@ class SearchModal extends FuzzySuggestModal<Entry> {
       this.inputEl.disabled = false;
       this.inputEl.focus();
 
-      // @ts-ignore: not exposed in API.
-      this.updateSuggestions();
+      ((this as unknown) as FuzzySuggestModalExt<Entry>).updateSuggestions();
     }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  onChooseItem(item: Entry, evt: MouseEvent | KeyboardEvent): void {
+  onChooseItem(item: Entry, _evt: MouseEvent | KeyboardEvent): void {
     this.plugin.openLiteratureNote(item.id, false).catch(console.error);
   }
 
@@ -110,16 +110,16 @@ class SearchModal extends FuzzySuggestModal<Entry> {
     const entry = match.item;
     const entryTitle = entry.title || '';
 
-    const container = el.createEl('div', { cls: 'zoteroResult' });
-    const titleEl = container.createEl('span', {
+    const container = el.createDiv({ cls: 'zoteroResult' });
+    const titleEl = container.createSpan({
       cls: 'zoteroTitle',
     });
-    container.createEl('span', { cls: 'zoteroCitekey', text: entry.id });
+    container.createSpan({ cls: 'zoteroCitekey', text: entry.id });
 
     const authorsCls = entry.authorString
       ? 'zoteroAuthors'
       : 'zoteroAuthors zoteroAuthorsEmpty';
-    const authorsEl = container.createEl('span', {
+    const authorsEl = container.createSpan({
       cls: authorsCls,
     });
 
@@ -201,9 +201,8 @@ export class OpenNoteModal extends SearchModal {
 
   onChooseItem(item: Entry, evt: MouseEvent | KeyboardEvent): void {
     if (evt instanceof MouseEvent || evt.key == 'Enter') {
-      const newPane =
-        evt instanceof KeyboardEvent && (evt as KeyboardEvent).ctrlKey;
-      this.plugin.openLiteratureNote(item.id, newPane);
+      const newPane = evt instanceof KeyboardEvent && evt.ctrlKey;
+      void this.plugin.openLiteratureNote(item.id, newPane);
     } else if (evt.key == 'Tab') {
       if (evt.shiftKey) {
         const files = item.files || [];
@@ -236,8 +235,7 @@ export class InsertNoteLinkModal extends SearchModal {
     ]);
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  onChooseItem(item: Entry, evt: unknown): void {
+  onChooseItem(item: Entry): void {
     this.plugin
       .insertLiteratureNoteLink(item.id, this.editor)
       .catch(console.error);
@@ -261,8 +259,7 @@ export class InsertNoteContentModal extends SearchModal {
     ]);
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  onChooseItem(item: Entry, evt: unknown): void {
+  onChooseItem(item: Entry): void {
     this.plugin
       .insertLiteratureNoteContent(item.id, this.editor)
       .catch(console.error);
@@ -284,7 +281,6 @@ export class InsertCitationModal extends SearchModal {
     ]);
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   onChooseItem(item: Entry, evt: MouseEvent | KeyboardEvent): void {
     const isAlternative = evt instanceof KeyboardEvent && evt.shiftKey;
     this.plugin

@@ -50,8 +50,8 @@ export default class CitationPlugin extends Plugin {
 
   private loadWorker: WorkerManager;
 
-  private databaseWatcher: fs.FSWatcher = null;
-  private databaseReloadTimer: ReturnType<typeof setTimeout> = null;
+  private databaseWatcher: fs.FSWatcher | null = null;
+  private databaseReloadTimer: number | null = null;
 
   events = new CitationEvents();
 
@@ -69,7 +69,10 @@ export default class CitationPlugin extends Plugin {
   async loadSettings(): Promise<void> {
     this.settings = new CitationsPluginSettings();
 
-    const loadedSettings = await this.loadData();
+    const loadedSettings = (await this.loadData()) as Record<
+      string,
+      unknown
+    > | null;
     if (!loadedSettings) return;
 
     const toLoad = [
@@ -83,7 +86,8 @@ export default class CitationPlugin extends Plugin {
     ];
     toLoad.forEach((setting) => {
       if (setting in loadedSettings) {
-        (this.settings as IIndexable)[setting] = loadedSettings[setting];
+        (this.settings as unknown as IIndexable)[setting] =
+          loadedSettings[setting];
       }
     });
   }
@@ -112,7 +116,7 @@ export default class CitationPlugin extends Plugin {
       id: 'update-bib-data',
       name: 'Refresh citation database',
       callback: () => {
-        this.loadLibrary();
+        void this.loadLibrary();
       },
     });
 
@@ -149,7 +153,7 @@ export default class CitationPlugin extends Plugin {
     // workspace is ready, so we don't slow down app startup.
     this.app.workspace.onLayoutReady(() => {
       if (this.settings.citationExportPath) {
-        this.loadLibrary();
+        void this.loadLibrary();
         this.watchDatabase();
       } else {
         console.warn(
@@ -188,10 +192,11 @@ export default class CitationPlugin extends Plugin {
 
         // Debounce: wait until no further events arrive for 500 ms before
         // reloading, so we don't read a half-written export.
-        if (this.databaseReloadTimer) clearTimeout(this.databaseReloadTimer);
-        this.databaseReloadTimer = setTimeout(() => {
+        if (this.databaseReloadTimer !== null)
+          window.clearTimeout(this.databaseReloadTimer);
+        this.databaseReloadTimer = window.setTimeout(() => {
           this.databaseReloadTimer = null;
-          this.loadLibrary();
+          void this.loadLibrary();
         }, 500);
       });
     } catch (e) {
@@ -201,8 +206,8 @@ export default class CitationPlugin extends Plugin {
   }
 
   unwatchDatabase(): void {
-    if (this.databaseReloadTimer) {
-      clearTimeout(this.databaseReloadTimer);
+    if (this.databaseReloadTimer !== null) {
+      window.clearTimeout(this.databaseReloadTimer);
       this.databaseReloadTimer = null;
     }
     this.databaseWatcher?.close();
@@ -242,7 +247,7 @@ export default class CitationPlugin extends Plugin {
           const decoder = new TextDecoder('utf8');
           const value = decoder.decode(dataView);
 
-          return this.loadWorker.post({
+          return this.loadWorker.post<EntryData[]>({
             databaseRaw: value,
             databaseType: this.settings.citationExportFormat,
           });
@@ -264,7 +269,10 @@ export default class CitationPlugin extends Plugin {
 
           this.library = new Library(
             Object.fromEntries(
-              entries.map((e) => [(e as IIndexable)[idKey], new adapter(e)]),
+              entries.map((e) => {
+                const id = (e as unknown as IIndexable)[idKey];
+                return [typeof id === 'string' ? id : '', new adapter(e)];
+              }),
             ),
           );
           console.debug(
@@ -368,62 +376,63 @@ export default class CitationPlugin extends Plugin {
     const path = this.getPathForCitekey(citekey);
     const normalizedPath = normalizePath(path);
 
-    let file = this.app.vault.getAbstractFileByPath(normalizedPath);
-    if (file == null) {
-      // First try a case-insensitive lookup.
-      const matches = this.app.vault
-        .getMarkdownFiles()
-        .filter((f) => f.path.toLowerCase() == normalizedPath.toLowerCase());
-      if (matches.length > 0) {
-        file = matches[0];
-      } else {
-        try {
-          file = await this.app.vault.create(
-            path,
-            this.getInitialContentForCitekey(citekey),
-          );
-        } catch (exc) {
-          this.literatureNoteErrorNotifier.show();
-          throw exc;
-        }
-      }
+    const file = this.app.vault.getAbstractFileByPath(normalizedPath);
+    if (file instanceof TFile) {
+      return file;
     }
 
-    return file as TFile;
+    // First try a case-insensitive lookup.
+    const matches = this.app.vault
+      .getMarkdownFiles()
+      .filter((f) => f.path.toLowerCase() == normalizedPath.toLowerCase());
+    if (matches.length > 0) {
+      return matches[0];
+    }
+
+    try {
+      return await this.app.vault.create(
+        path,
+        this.getInitialContentForCitekey(citekey),
+      );
+    } catch (exc) {
+      this.literatureNoteErrorNotifier.show();
+      throw exc;
+    }
   }
 
   async openLiteratureNote(citekey: string, newPane: boolean): Promise<void> {
-    this.getOrCreateLiteratureNoteFile(citekey)
-      .then((file: TFile) => {
-        this.app.workspace.getLeaf(newPane).openFile(file);
-      })
-      .catch(console.error);
+    try {
+      const file = await this.getOrCreateLiteratureNoteFile(citekey);
+      await this.app.workspace.getLeaf(newPane).openFile(file);
+    } catch (e) {
+      console.error(e);
+    }
   }
 
   async insertLiteratureNoteLink(
     citekey: string,
     editor: Editor,
   ): Promise<void> {
-    this.getOrCreateLiteratureNoteFile(citekey)
-      .then((file: TFile) => {
-        const useMarkdown: boolean = (this.app.vault as VaultExt).getConfig(
-          'useMarkdownLinks',
+    try {
+      const file = await this.getOrCreateLiteratureNoteFile(citekey);
+      const useMarkdown =
+        (this.app.vault as VaultExt).getConfig('useMarkdownLinks') === true;
+      const title = this.getTitleForCitekey(citekey);
+
+      let linkText: string;
+      if (useMarkdown) {
+        const uri = encodeURI(
+          this.app.metadataCache.fileToLinktext(file, '', false),
         );
-        const title = this.getTitleForCitekey(citekey);
+        linkText = `[${title}](${uri})`;
+      } else {
+        linkText = `[[${title}]]`;
+      }
 
-        let linkText: string;
-        if (useMarkdown) {
-          const uri = encodeURI(
-            this.app.metadataCache.fileToLinktext(file, '', false),
-          );
-          linkText = `[${title}](${uri})`;
-        } else {
-          linkText = `[[${title}]]`;
-        }
-
-        editor.replaceSelection(linkText);
-      })
-      .catch(console.error);
+      editor.replaceSelection(linkText);
+    } catch (e) {
+      console.error(e);
+    }
   }
 
   /**
@@ -443,10 +452,9 @@ export default class CitationPlugin extends Plugin {
     editor: Editor,
     alternative = false,
   ): Promise<void> {
-    const func = alternative
-      ? this.getAlternativeMarkdownCitationForCitekey
-      : this.getMarkdownCitationForCitekey;
-    const citation = func.bind(this)(citekey);
+    const citation = alternative
+      ? this.getAlternativeMarkdownCitationForCitekey(citekey)
+      : this.getMarkdownCitationForCitekey(citekey);
 
     editor.replaceRange(citation, editor.getCursor());
   }

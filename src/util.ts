@@ -40,7 +40,8 @@ export class Notifier {
     message = message || this.defaultMessage;
     if (this.currentNotice) return false;
 
-    this.currentNotice = new Notice(message);
+    const notice = new Notice(message);
+    this.currentNotice = notice;
 
     // Set up mutation observer to watch for when the notice disappears.
     this.mutationObserver?.disconnect();
@@ -53,12 +54,12 @@ export class Notifier {
         );
       });
       if (isDisappearing) {
-        this.currentNotice = null;
+        this.currentNotice = undefined;
         observer.disconnect();
-        this.mutationObserver = null;
+        this.mutationObserver = undefined;
       }
     });
-    this.mutationObserver.observe(this.currentNotice.noticeEl, {
+    this.mutationObserver.observe(notice.messageEl.parentElement ?? notice.messageEl, {
       attributeFilter: ['class'],
     });
     return true;
@@ -68,8 +69,8 @@ export class Notifier {
     this.currentNotice?.hide();
     this.mutationObserver?.disconnect();
 
-    this.currentNotice = null;
-    this.mutationObserver = null;
+    this.currentNotice = undefined;
+    this.mutationObserver = undefined;
   }
 }
 
@@ -99,23 +100,19 @@ export class WorkerManager {
    * If `blockingChannel` option is true and the channel is currently blocked,
    * the message will be discarded and an error will be thrown.
    */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  async post<TResult = any, TInput = any>(msg: TInput): Promise<TResult> {
+  async post<TResult = unknown, TInput = unknown>(
+    msg: TInput,
+  ): Promise<TResult> {
     if (this.options.blockingChannel && this.blocked) {
       throw new WorkerManagerBlocked();
     }
 
     this.blocked = true;
-    return this.worker.postMessage(msg).then(
-      (result: TResult) => {
-        this.blocked = false;
-        return result;
-      },
-      (error: Error) => {
-        this.blocked = false;
-        throw error;
-      },
-    );
+    try {
+      return await this.worker.postMessage<TResult, TInput>(msg);
+    } finally {
+      this.blocked = false;
+    }
   }
 
   /**

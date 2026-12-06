@@ -8,12 +8,10 @@ export type { Entry as EntryDataBibLaTeX } from '@retorquere/bibtex-parser';
 
 // Trick: allow string indexing onto object properties
 export interface IIndexable {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
-const databaseTypes = ['csl-json', 'biblatex'] as const;
-export type DatabaseType = typeof databaseTypes[number];
+export type DatabaseType = 'csl-json' | 'biblatex';
 
 export const TEMPLATE_VARIABLES = {
   citekey: 'Unique citekey',
@@ -47,8 +45,7 @@ export class Library {
    * For the given citekey, find the corresponding `Entry` and return a
    * collection of template variable assignments.
    */
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getTemplateVariablesForCitekey(citekey: string): Record<string, any> {
+  getTemplateVariablesForCitekey(citekey: string): Record<string, unknown> {
     const entry: Entry = this.entries[citekey];
     const shortcuts = {
       citekey: citekey,
@@ -91,7 +88,7 @@ export function loadEntries(
   let libraryArray: EntryData[] = [];
 
   if (databaseType == 'csl-json') {
-    libraryArray = JSON.parse(databaseRaw);
+    libraryArray = JSON.parse(databaseRaw) as EntryDataCSL[];
   } else if (databaseType == 'biblatex') {
     // `english: []` disables the parser's sentence-casing of titles, so
     // titles keep the capitalization they have in the BibLaTeX source.
@@ -198,15 +195,15 @@ export abstract class Entry {
     const jsonObj = Object.assign({}, this) as Record<string, unknown>;
 
     // add getter values
-    const proto = Object.getPrototypeOf(this);
+    const proto = Object.getPrototypeOf(this) as Record<string, unknown>;
     Object.entries(Object.getOwnPropertyDescriptors(proto))
       .filter(([, descriptor]) => typeof descriptor.get == 'function')
       .forEach(([key, descriptor]) => {
         if (descriptor && key[0] !== '_') {
           try {
-            const val = (this as IIndexable)[key];
+            const val = (this as unknown as IIndexable)[key];
             jsonObj[key] = val;
-          } catch (error) {
+          } catch {
             return;
           }
         }
@@ -227,8 +224,7 @@ export interface EntryDataCSL {
   'container-title'?: string;
   DOI?: string;
   'event-place'?: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  issued?: { 'date-parts': [any[]] };
+  issued?: { 'date-parts': (number | string)[][] };
   page?: string;
   publisher?: string;
   'publisher-place'?: string;
@@ -288,7 +284,7 @@ export class EntryCSLAdapter extends Entry {
     )
       return null;
 
-    const [year, month, day] = this.data.issued['date-parts'][0];
+    const [year, month, day] = this.data.issued['date-parts'][0].map(Number);
     return new Date(Date.UTC(year, (month || 1) - 1, day || 1));
   }
 
@@ -375,7 +371,7 @@ export class EntryBibLaTeXAdapter extends Entry {
             val = val.join(', ');
           }
 
-          (this as IIndexable)[tgt] = val;
+          (this as unknown as IIndexable)[tgt] = val;
         }
       },
     );
@@ -389,15 +385,16 @@ export class EntryBibLaTeXAdapter extends Entry {
   }
 
   get files(): string[] {
-    const fields = this.data.fields as IIndexable;
-    let ret: string[] = [];
+    const fields: IIndexable = this.data.fields;
+    const ret: string[] = [];
 
     [fields.file, fields.files].forEach((field) => {
-      if (!field) return;
-      if (Array.isArray(field)) {
-        ret = ret.concat(field.flatMap((x: string) => x.split(';')));
-      } else {
-        ret = ret.concat(field.split(';'));
+      if (typeof field === 'string') {
+        ret.push(...field.split(';'));
+      } else if (Array.isArray(field)) {
+        field.forEach((x) => {
+          if (typeof x === 'string') ret.push(...x.split(';'));
+        });
       }
     });
 

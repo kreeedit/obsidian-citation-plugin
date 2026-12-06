@@ -20,8 +20,6 @@ initSync({
 
 import {
   Library,
-  Entry,
-  EntryData,
   EntryDataBibLaTeX,
   EntryDataCSL,
   EntryBibLaTeXAdapter,
@@ -117,26 +115,33 @@ const BIBLATEX_FIELDS_ONLY = ['eprint', 'eprinttype', 'files', 'note'];
 // Test whether loaded and expected libraries are the same, ignoring casing and
 // hyphenation and the `entry` field
 function matchLibraryRender(
-  actual: Record<string, string>[],
-  expected: Record<string, string>[],
+  actual: Record<string, unknown>[],
+  expected: Record<string, unknown>[],
   dropFields?: string[],
 ): void {
-  const transform = (dict: Record<string, string>): Record<string, string> => {
+  const transform = (
+    dict: Record<string, unknown>,
+  ): Record<string, string | undefined> => {
     delete dict.entry;
 
     if (dropFields) {
       dropFields.forEach((f) => delete dict[f]);
     }
 
+    const stringify = (val: unknown): string | undefined => {
+      if (val === undefined || val === null) return undefined;
+      const s =
+        typeof val === 'string'
+          ? val
+          : typeof val === 'number'
+          ? val.toString()
+          : JSON.stringify(val);
+      return s.toLowerCase().replace(/[\u2012-\u2014]/g, '-');
+    };
+
     return Object.fromEntries(
-      Object.entries(dict).map(([key, val]: [string, unknown]) => [
-        key,
-        val
-          ?.toString()
-          .toLowerCase()
-          .replace(/[\u2012-\u2014]/g, '-'),
-      ]),
-    ) as Record<string, string>;
+      Object.entries(dict).map(([key, val]) => [key, stringify(val)]),
+    );
   };
 
   actual = actual.map(transform);
@@ -186,12 +191,12 @@ describe('biblatex library', () => {
   });
 
   test('can support library', () => {
-    const library = loadLibrary();
+    expect(loadLibrary().size).toBeGreaterThan(0);
   });
 
   test('renders correctly', () => {
     const library = loadLibrary();
-    const templateVariables: Record<string, string>[] = Object.keys(
+    const templateVariables: Record<string, unknown>[] = Object.keys(
       library.entries,
     ).map((citekey) => {
       return library.getTemplateVariablesForCitekey(citekey);
@@ -263,12 +268,12 @@ describe('csl library', () => {
   }
 
   test('can support library', () => {
-    const library = loadLibrary();
+    expect(loadLibrary().size).toBeGreaterThan(0);
   });
 
   test('renders correctly', () => {
     const library = loadLibrary();
-    const templateVariables: Record<string, string>[] = Object.keys(
+    const templateVariables: Record<string, unknown>[] = Object.keys(
       library.entries,
     ).map((citekey) => {
       return library.getTemplateVariablesForCitekey(citekey);
