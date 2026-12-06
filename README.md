@@ -81,4 +81,4 @@ The BibLaTeX parser ships as a WebAssembly binary; the build embeds it (together
 
 ## License
 
-MIT. Original plugin copyright © 2020 [Jon Gauthier](https://github.com/hans); fork maintained by [Tamás Kovács](https://github.com/kreeedit). See [LICENSE](LICENSE).
+Apache-2.0 (see [LICENSE](LICENSE)). Portions inherited from the original MIT-licensed [Citations plugin](https://github.com/hans/obsidian-citation-plugin) by Jon Gauthier retain their attribution — see [NOTICE](NOTICE).
